@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
+import PagoMercadoPago from "./components/PagoMercadoPago";
 
 /* =========================================================
    CONFIGURACIÓN DEL FLUJO
@@ -110,6 +111,27 @@ const ESTADOS_SOLICITUD_VIVA = [
 ];
 
 const DOCUMENTOS_BUCKET = "documentos-solicitudes";
+
+// Formulario actual: reglas configuradas desde Operaciones por SOFOM y persona.
+// Los requisitos esenciales de identidad y crédito no se pueden ocultar aquí.
+const RequisitosPortalContext = createContext({ reglas: null });
+const CAMPOS_MINIMOS = new Set([
+  'nombre', 'apellidoPaterno', 'rfc', 'razonSocial', 'rfcEmpresa',
+  'montoSolicitado', 'plazoSolicitado', 'correo', 'celular', 'password'
+]);
+function reglaPortal(reglas, campo, obligatorioBase = false) {
+  if (!campo || !reglas || !Object.prototype.hasOwnProperty.call(reglas,campo))
+    return obligatorioBase ? 'OBLIGATORIO' : 'OPCIONAL';
+  if (CAMPOS_MINIMOS.has(campo)) return 'OBLIGATORIO';
+  const item = reglas[campo];
+  if (item.visible === false) return 'OCULTO';
+  return item.obligatorio === true ? 'OBLIGATORIO' : 'OPCIONAL';
+}
+function tituloSegunRegla(titulo, modo) {
+  const limpio = titulo.replace(/\s*\*\s*$/, '').trim();
+  return modo === 'OBLIGATORIO' ? `${limpio} *` : limpio;
+}
+
 
 /* =========================================================
    APP
@@ -3510,6 +3532,15 @@ function curpValida(valor) {
   return /^[A-Z]{4}\d{6}[HM][A-Z]{5}[A-Z0-9]\d$/.test(curp);
 }
 
+  // Reglas del formulario público actual. Los datos mínimos conservan
+  // obligatoriedad aunque un administrador los marque ocultos.
+  function requisitoExigido(clave, obligatorioBase = true) {
+    return reglaPortal(reglasPortal, clave, obligatorioBase) === 'OBLIGATORIO';
+  }
+  function faltaDato(clave, valor, obligatorioBase = true) {
+    return requisitoExigido(clave, obligatorioBase) && !String(valor ?? '').trim();
+  }
+
   function documentoExiste(nombre) {
     const documento = archivos[nombre];
 
@@ -3582,12 +3613,12 @@ function validarTipoPersona() {
 async function validarDatosSolicitante() {
   if (datos.tipoPersona === "fisica") {
     if (
-      !datos.nombre.trim() ||
-      !datos.apellidoPaterno.trim() ||
-      !datos.curp.trim() ||
-      !datos.rfc.trim() ||
-      !datos.nacimiento ||
-      !datos.estadoCivil
+      faltaDato('nombre', datos.nombre) ||
+      faltaDato('apellidoPaterno', datos.apellidoPaterno) ||
+      faltaDato('curp', datos.curp) ||
+      faltaDato('rfc', datos.rfc) ||
+      faltaDato('fechaNacimiento', datos.nacimiento) ||
+      faltaDato('estadoCivil', datos.estadoCivil)
     ) {
       mostrarError(
         "Completa todos los datos obligatorios de la Persona Física."
@@ -3601,14 +3632,14 @@ async function validarDatosSolicitante() {
     const rfcNormalizado =
       normalizarRFC(datos.rfc);
 
-    if (!curpValida(curpNormalizada)) {
+    if (curpNormalizada && !curpValida(curpNormalizada)) {
       mostrarError(
         "La CURP debe contener 18 caracteres y tener un formato válido."
       );
       return;
     }
 
-    if (!rfcPersonaFisicaValido(rfcNormalizado)) {
+    if (rfcNormalizado && !rfcPersonaFisicaValido(rfcNormalizado)) {
       mostrarError(
         "El RFC de Persona Física debe contener 13 caracteres y tener un formato válido."
       );
@@ -3627,7 +3658,7 @@ async function validarDatosSolicitante() {
 
     if (
       datos.estadoCivil === "Casado" &&
-      !datos.regimenMatrimonial
+      faltaDato('regimenMatrimonial', datos.regimenMatrimonial)
     ) {
       mostrarError(
         "Selecciona el régimen matrimonial."
@@ -3640,9 +3671,9 @@ async function validarDatosSolicitante() {
       datos.regimenMatrimonial === "Sociedad conyugal"
     ) {
       if (
-        !datos.conyugeNombre.trim() ||
-        !datos.conyugeCurp.trim() ||
-        !datos.conyugeRfc.trim()
+        faltaDato('conyugeNombre', datos.conyugeNombre) ||
+        faltaDato('conyugeCurp', datos.conyugeCurp) ||
+        faltaDato('conyugeRfc', datos.conyugeRfc)
       ) {
         mostrarError(
           "Completa la información del cónyuge."
@@ -3660,7 +3691,7 @@ async function validarDatosSolicitante() {
       }
 
       if (
-        !rfcPersonaFisicaValido(
+        datos.conyugeRfc && !rfcPersonaFisicaValido(
           datos.conyugeRfc
         )
       ) {
@@ -3674,12 +3705,12 @@ async function validarDatosSolicitante() {
 
   if (datos.tipoPersona === "moral") {
     if (
-      !datos.razonSocial.trim() ||
-      !datos.rfcEmpresa.trim() ||
-      !datos.fechaConstitucion ||
-      !datos.actividadEconomica.trim() ||
-      !datos.representanteLegal.trim() ||
-      !datos.propietarioReal.trim()
+      faltaDato('razonSocial', datos.razonSocial) ||
+      faltaDato('rfcEmpresa', datos.rfcEmpresa) ||
+      faltaDato('fechaConstitucion', datos.fechaConstitucion) ||
+      faltaDato('actividadEconomica', datos.actividadEconomica) ||
+      faltaDato('representanteLegal', datos.representanteLegal) ||
+      faltaDato('propietarioReal', datos.propietarioReal)
     ) {
       mostrarError(
         "Completa todos los datos obligatorios de la Persona Moral."
@@ -3693,7 +3724,7 @@ async function validarDatosSolicitante() {
       );
 
     if (
-      !rfcPersonaMoralValido(
+      rfcNormalizado && !rfcPersonaMoralValido(
         rfcNormalizado
       )
     ) {
@@ -3799,7 +3830,7 @@ async function validarDatosSolicitante() {
       ];
 
       const falta = requeridos.some(
-        (nombre) => !documentoExiste(nombre)
+        (nombre) => requisitoExigido(nombre) && !documentoExiste(nombre)
       );
 
       if (falta) {
@@ -3812,8 +3843,8 @@ async function validarDatosSolicitante() {
       if (
         datos.estadoCivil === "Casado" &&
         datos.regimenMatrimonial === "Sociedad conyugal" &&
-        (!documentoExiste("conyugeIne") ||
-          !documentoExiste("conyugeCsf"))
+        ((requisitoExigido('conyugeIne') && !documentoExiste("conyugeIne")) ||
+          (requisitoExigido('conyugeCsf') && !documentoExiste("conyugeCsf")))
       ) {
         mostrarError(
           "Carga los documentos obligatorios del cónyuge."
@@ -3835,7 +3866,7 @@ async function validarDatosSolicitante() {
       ];
 
       if (
-        requeridos.some((nombre) => !documentoExiste(nombre))
+        requeridos.some((nombre) => requisitoExigido(nombre) && !documentoExiste(nombre))
       ) {
         mostrarError(
           "Carga todos los documentos obligatorios de Persona Moral."
@@ -3849,18 +3880,18 @@ async function validarDatosSolicitante() {
 
   function validarDomicilio() {
     if (
-      !datos.calle.trim() ||
-      !datos.numeroExterior.trim() ||
-      !datos.colonia.trim() ||
-      !datos.cp.trim() ||
-      !datos.municipio.trim() ||
-      !datos.estado.trim()
+      faltaDato('calle', datos.calle) ||
+      faltaDato('numeroExterior', datos.numeroExterior) ||
+      faltaDato('colonia', datos.colonia) ||
+      faltaDato('codigoPostal', datos.cp) ||
+      faltaDato('municipio', datos.municipio) ||
+      faltaDato('estado', datos.estado)
     ) {
       mostrarError("Completa todos los datos del domicilio.");
       return;
     }
 
-    if (!/^\d{5}$/.test(datos.cp)) {
+    if (datos.cp && !/^\d{5}$/.test(datos.cp)) {
       mostrarError("El código postal debe contener 5 dígitos.");
       return;
     }
@@ -3871,10 +3902,10 @@ async function validarDatosSolicitante() {
   function validarIngresos() {
     if (datos.tipoPersona === "fisica") {
       if (
-        !datos.ocupacion ||
-        !datos.empresaActividad.trim() ||
-        !datos.antiguedad.trim() ||
-        !esNumeroPositivo(datos.ingreso)
+        faltaDato('ocupacion', datos.ocupacion) ||
+        faltaDato('empresaActividad', datos.empresaActividad) ||
+        faltaDato('antiguedad', datos.antiguedad) ||
+        (requisitoExigido('ingreso') && !esNumeroPositivo(datos.ingreso))
       ) {
         mostrarError(
           "Completa la información de actividad e ingresos."
@@ -3885,7 +3916,7 @@ async function validarDatosSolicitante() {
 
     if (
       datos.tipoPersona === "moral" &&
-      !esNumeroPositivo(datos.ventasMensuales)
+      requisitoExigido('ventasMensuales') && !esNumeroPositivo(datos.ventasMensuales)
     ) {
       mostrarError(
         "Ingresa las ventas mensuales aproximadas."
@@ -3897,7 +3928,7 @@ async function validarDatosSolicitante() {
   }
 
   function validarDocumentosFinancieros() {
-    if (!documentoExiste("estadosCuenta")) {
+    if (requisitoExigido('estadosCuenta') && !documentoExiste("estadosCuenta")) {
       mostrarError(
         "Carga los estados de cuenta para continuar."
       );
@@ -3906,7 +3937,7 @@ async function validarDatosSolicitante() {
 
     if (
       datos.tipoPersona === "moral" &&
-      !documentoExiste("estadosFinancieros")
+      requisitoExigido('estadosFinancieros') && !documentoExiste("estadosFinancieros")
     ) {
       mostrarError(
         "Carga los estados financieros de la empresa."
@@ -3917,11 +3948,60 @@ async function validarDatosSolicitante() {
     ir("solicitud");
   }
 
+// Comprobacion adicional de campos marcados OBLIGATORIOS desde
+// Configuracion > Portal de clientes > Formulario publico actual.
+// Solo se evalúan campos realmente presentes en este formulario.
+function validarCamposConfigurados() {
+  if (!reglasPortal) return true;
+  const documentos = new Set([
+    'pfIneFrente','pfIneReverso','pfComprobanteDomicilio','pfCsf',
+    'pfCaratulaBancaria','pfSolicitudKyc','pfAutorizacionBuro',
+    'conyugeIne','conyugeCsf','pmActaConstitutiva','pmPoderes',
+    'pmComprobanteDomicilio','pmCaratulaBancaria','pmIdRepresentante',
+    'pmCsfRepresentante','pmIdPropietario','pmCsfPropietario',
+    'estadosCuenta','comprobanteIngresos','declaraciones','estadosFinancieros'
+  ]);
+  const datosExistentes = new Set([
+    'nombre','apellidoPaterno','apellidoMaterno','rfc','curp',
+    'fechaNacimiento','estadoCivil','regimenMatrimonial','dependientes',
+    'conyugeNombre','conyugeCurp','conyugeRfc','razonSocial','rfcEmpresa',
+    'fechaConstitucion','actividadEconomica','giroMercantil',
+    'nacionalidadEmpresa','representanteLegal','rfcRepresentante',
+    'curpRepresentante','propietarioReal','rfcPropietarioReal',
+    'calle','numeroExterior','colonia','codigoPostal','municipio',
+    'estado','ocupacion','empresaActividad','antiguedad','ingreso',
+    'ventasMensuales','montoSolicitado','plazoSolicitado','destino'
+  ]);
+  const alias = { fechaNacimiento: 'nacimiento', codigoPostal: 'cp' };
+  for (const [campo] of Object.entries(reglasPortal)) {
+    if (!requisitoExigido(campo, false)) continue;
+    if (campo.startsWith('conyuge') &&
+      !(datos.estadoCivil === 'Casado' && datos.regimenMatrimonial === 'Sociedad conyugal')) continue;
+    // Los documentos de garantías/etapas posteriores no se exigen al enviar la solicitud inicial.
+    if (documentos.has(campo)) {
+      if (datos.tipoPersona === 'fisica' && campo.startsWith('pm')) continue;
+      if (datos.tipoPersona === 'moral' && (campo.startsWith('pf') || campo.startsWith('conyuge'))) continue;
+      if (!documentoExiste(campo)) {
+        mostrarError('Falta un documento obligatorio configurado: ' + campo);
+        return false;
+      }
+    } else if (datosExistentes.has(campo)) {
+      const valor = datos[alias[campo] || campo];
+      if (!String(valor ?? '').trim()) {
+        mostrarError('Completa el dato obligatorio configurado: ' + campo);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function validarSolicitud() {
+  if (!validarCamposConfigurados()) return;
   if (
     !esNumeroPositivo(datos.montoSolicitado) ||
     !esNumeroPositivo(datos.plazoSolicitado) ||
-    !datos.destino
+    faltaDato('destino', datos.destino)
   ) {
     mostrarError(
       "Completa monto, plazo y destino del crédito."
@@ -4707,6 +4787,29 @@ async function abrirDocumento(tipo) {
 }
 
 
+  // El catalogo existente portal_obtener_requisitos proviene del
+  // editor "Formulario publico actual" de Operaciones / Configuracion.
+  const [reglasPortal, setReglasPortal] = useState(null);
+  useEffect(() => {
+    let vigente = true;
+    const tipo = datos.tipoPersona;
+    if (!['fisica', 'moral'].includes(tipo)) { setReglasPortal(null); return; }
+    setReglasPortal(null);
+    supabase.rpc('portal_obtener_requisitos', {
+      p_codigo: 'TRISAL', p_tipo_persona: tipo
+    }).then(({ data, error }) => {
+      if (!vigente) return;
+      if (error || !Array.isArray(data) || data.length === 0) return;
+      const reglas = {};
+      for (const r of data) {
+        if (typeof r.clave === 'string' && r.clave.length < 90)
+          reglas[r.clave] = { visible: r.visible !== false, obligatorio: r.obligatorio === true };
+      }
+      setReglasPortal(reglas);
+    }).catch(() => {});
+    return () => { vigente = false; };
+  }, [datos.tipoPersona]);
+
   if (cargandoSesion) {
     return (
       <div className="app">
@@ -4741,6 +4844,7 @@ async function abrirDocumento(tipo) {
 />
 
       <main className="container">
+        <RequisitosPortalContext.Provider value={{ reglas: reglasPortal }}>
         {mensajeError && (
           <div className="globalError">
             <strong>Revisa la información</strong>
@@ -5172,6 +5276,7 @@ trackerProps={{
   abrirDocumento={
     abrirDocumento
   }
+  actualizarCredito={() => cargarCreditoActivo(creditoActivoInfo?.credito?.aplicacion_id)}
 />
         )}
 
@@ -5188,6 +5293,7 @@ trackerProps={{
         {pantalla === "privacidad" && (
           <Privacidad empresa={empresa} />
         )}
+        </RequisitosPortalContext.Provider>
       </main>
 
       <Footer empresa={empresa} ir={ir} />
@@ -5751,7 +5857,7 @@ function Simulacion({
       <Tracker {...trackerProps} />
 
       <div className="card formCard">
-<Campo
+<Campo campo="montoSolicitado"
   label="Monto solicitado *"
   value={formatearMontoInput(
     datos.montoSolicitado
@@ -5884,7 +5990,7 @@ function Registro({
       subtitulo="Primero crea tu cuenta para guardar de forma segura el avance de tu solicitud."
     >
       <div className="card formCard">
-        <Campo
+        <Campo campo="celular"
           label="Celular *"
           value={datos.celular}
           onChange={(v) =>
@@ -5892,7 +5998,7 @@ function Registro({
           }
         />
 
-        <Campo
+        <Campo campo="correo"
           label="Correo electrónico *"
           type="email"
           value={datos.correo}
@@ -6722,7 +6828,7 @@ function DatosSolicitante({
           <SectionDivider titulo="Empresa" />
 
           <div className="grid2">
-            <Campo
+            <Campo campo="razonSocial"
               label="Razón social *"
               value={datos.razonSocial}
               onChange={(v) =>
@@ -6730,7 +6836,7 @@ function DatosSolicitante({
               }
             />
 
-<Campo
+<Campo campo="rfcEmpresa"
   label="RFC *"
   value={datos.rfcEmpresa}
   onChange={(v) =>
@@ -6738,7 +6844,7 @@ function DatosSolicitante({
   }
 />
 
-            <Campo
+            <Campo campo="fechaConstitucion"
               label="Fecha de constitución *"
               type="date"
               value={datos.fechaConstitucion}
@@ -6747,7 +6853,7 @@ function DatosSolicitante({
               }
             />
 
-            <Campo
+            <Campo campo="actividadEconomica"
               label="Actividad económica *"
               value={datos.actividadEconomica}
               onChange={(v) =>
@@ -6755,7 +6861,7 @@ function DatosSolicitante({
               }
             />
 
-            <Campo
+            <Campo campo="giroMercantil"
               label="Giro / objeto social"
               value={datos.giroMercantil}
               onChange={(v) =>
@@ -6763,7 +6869,7 @@ function DatosSolicitante({
               }
             />
 
-            <Campo
+            <Campo campo="nacionalidadEmpresa"
               label="Nacionalidad"
               value={datos.nacionalidadEmpresa}
               onChange={(v) =>
@@ -6775,7 +6881,7 @@ function DatosSolicitante({
           <SectionDivider titulo="Representante legal" />
 
           <div className="grid2">
-            <Campo
+            <Campo campo="representanteLegal"
               label="Nombre completo *"
               value={datos.representanteLegal}
               onChange={(v) =>
@@ -6783,7 +6889,7 @@ function DatosSolicitante({
               }
             />
 
-            <Campo
+            <Campo campo="rfcRepresentante"
               label="RFC"
               value={datos.rfcRepresentante}
               onChange={(v) =>
@@ -6791,7 +6897,7 @@ function DatosSolicitante({
               }
             />
 
-            <Campo
+            <Campo campo="curpRepresentante"
               label="CURP"
               value={datos.curpRepresentante}
               onChange={(v) =>
@@ -6805,7 +6911,7 @@ function DatosSolicitante({
           />
 
           <div className="grid2">
-            <Campo
+            <Campo campo="propietarioReal"
               label="Nombre *"
               value={datos.propietarioReal}
               onChange={(v) =>
@@ -6813,7 +6919,7 @@ function DatosSolicitante({
               }
             />
 
-            <Campo
+            <Campo campo="rfcPropietarioReal"
               label="RFC"
               value={datos.rfcPropietarioReal}
               onChange={(v) =>
@@ -6842,13 +6948,13 @@ function DatosSolicitante({
         <SectionDivider titulo="Datos personales" />
 
         <div className="grid2">
-          <Campo
+          <Campo campo="nombre"
             label="Nombre *"
             value={datos.nombre}
             onChange={(v) => actualizar("nombre", v)}
           />
 
-          <Campo
+          <Campo campo="apellidoPaterno"
             label="Apellido paterno *"
             value={datos.apellidoPaterno}
             onChange={(v) =>
@@ -6856,7 +6962,7 @@ function DatosSolicitante({
             }
           />
 
-          <Campo
+          <Campo campo="apellidoMaterno"
             label="Apellido materno"
             value={datos.apellidoMaterno}
             onChange={(v) =>
@@ -6864,7 +6970,7 @@ function DatosSolicitante({
             }
           />
 
-<Campo
+<Campo campo="curp"
   label="CURP *"
   value={datos.curp}
   onChange={(v) =>
@@ -6872,7 +6978,7 @@ function DatosSolicitante({
   }
 />
 
-<Campo
+<Campo campo="rfc"
   label="RFC *"
   value={datos.rfc}
   onChange={(v) =>
@@ -6880,7 +6986,7 @@ function DatosSolicitante({
   }
 />
 
-          <Campo
+          <Campo campo="fechaNacimiento"
             label="Fecha de nacimiento *"
             type="date"
             value={datos.nacimiento}
@@ -6889,7 +6995,7 @@ function DatosSolicitante({
             }
           />
 
-          <Select
+          <Select campo="estadoCivil"
             label="Estado civil *"
             value={datos.estadoCivil}
             onChange={(v) =>
@@ -6905,7 +7011,7 @@ function DatosSolicitante({
             ]}
           />
 
-          <Campo
+          <Campo campo="dependientes"
             label="Dependientes económicos"
             type="number"
             value={datos.dependientes}
@@ -6919,7 +7025,7 @@ function DatosSolicitante({
           <>
             <SectionDivider titulo="Información matrimonial" />
 
-            <Select
+            <Select campo="regimenMatrimonial"
               label="Régimen matrimonial *"
               value={datos.regimenMatrimonial}
               onChange={(v) =>
@@ -6943,7 +7049,7 @@ function DatosSolicitante({
               </div>
 
               <div className="grid2">
-                <Campo
+                <Campo campo="conyugeNombre"
                   label="Nombre del cónyuge *"
                   value={datos.conyugeNombre}
                   onChange={(v) =>
@@ -6951,7 +7057,7 @@ function DatosSolicitante({
                   }
                 />
 
-                <Campo
+                <Campo campo="conyugeCurp"
                   label="CURP *"
                   value={datos.conyugeCurp}
                   onChange={(v) =>
@@ -6959,7 +7065,7 @@ function DatosSolicitante({
                   }
                 />
 
-                <Campo
+                <Campo campo="conyugeRfc"
                   label="RFC *"
                   value={datos.conyugeRfc}
                   onChange={(v) =>
@@ -7069,7 +7175,7 @@ function DeclaracionPep({
 
         {datos.esPep === "si" && (
           <div className="pepDetails">
-            <Select
+            <Select campo="tipoPep"
               label="Supuesto PEP *"
               value={datos.tipoPep}
               onChange={(v) => actualizar("tipoPep", v)}
@@ -7138,7 +7244,7 @@ function DocumentosIdentidad({
       <div className="card">
         {fisica ? (
           <>
-            <Upload
+            <Upload campo="pfIneFrente"
               titulo="INE vigente — frente *"
               archivo={archivos.pfIneFrente}
               onChange={(f) =>
@@ -7146,7 +7252,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pfIneReverso"
               titulo="INE vigente — reverso *"
               archivo={archivos.pfIneReverso}
               onChange={(f) =>
@@ -7154,7 +7260,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pfComprobanteDomicilio"
               titulo="Comprobante de domicilio no mayor a 3 meses *"
               archivo={archivos.pfComprobanteDomicilio}
               onChange={(f) =>
@@ -7165,7 +7271,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pfCsf"
               titulo="Constancia de Situación Fiscal actualizada *"
               archivo={archivos.pfCsf}
               onChange={(f) =>
@@ -7173,7 +7279,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pfCaratulaBancaria"
               titulo="Carátula bancaria *"
               archivo={archivos.pfCaratulaBancaria}
               onChange={(f) =>
@@ -7184,7 +7290,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pfSolicitudKyc"
               titulo="Solicitud de crédito / KYC *"
               archivo={archivos.pfSolicitudKyc}
               onChange={(f) =>
@@ -7192,7 +7298,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pfAutorizacionBuro"
               titulo="Autorización de consulta de Buró *"
               archivo={archivos.pfAutorizacionBuro}
               onChange={(f) =>
@@ -7209,7 +7315,7 @@ function DocumentosIdentidad({
                 <>
                   <SectionDivider titulo="Cónyuge" />
 
-                  <Upload
+                  <Upload campo="conyugeIne"
                     titulo="INE del cónyuge *"
                     archivo={archivos.conyugeIne}
                     onChange={(f) =>
@@ -7217,7 +7323,7 @@ function DocumentosIdentidad({
                     }
                   />
 
-                  <Upload
+                  <Upload campo="conyugeCsf"
                     titulo="CSF del cónyuge *"
                     archivo={archivos.conyugeCsf}
                     onChange={(f) =>
@@ -7229,7 +7335,7 @@ function DocumentosIdentidad({
           </>
         ) : (
           <>
-            <Upload
+            <Upload campo="pmActaConstitutiva"
               titulo="Acta constitutiva *"
               archivo={archivos.pmActaConstitutiva}
               onChange={(f) =>
@@ -7237,7 +7343,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmPoderes"
               titulo="Poderes del representante legal *"
               archivo={archivos.pmPoderes}
               onChange={(f) =>
@@ -7245,7 +7351,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmComprobanteDomicilio"
               titulo="Comprobante de domicilio *"
               archivo={archivos.pmComprobanteDomicilio}
               onChange={(f) =>
@@ -7256,7 +7362,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmCaratulaBancaria"
               titulo="Carátula bancaria *"
               archivo={archivos.pmCaratulaBancaria}
               onChange={(f) =>
@@ -7267,7 +7373,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmIdRepresentante"
               titulo="Identificación representante legal *"
               archivo={archivos.pmIdRepresentante}
               onChange={(f) =>
@@ -7275,7 +7381,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmCsfRepresentante"
               titulo="CSF representante legal *"
               archivo={archivos.pmCsfRepresentante}
               onChange={(f) =>
@@ -7283,7 +7389,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmIdPropietario"
               titulo="Identificación propietario real *"
               archivo={archivos.pmIdPropietario}
               onChange={(f) =>
@@ -7291,7 +7397,7 @@ function DocumentosIdentidad({
               }
             />
 
-            <Upload
+            <Upload campo="pmCsfPropietario"
               titulo="CSF propietario real *"
               archivo={archivos.pmCsfPropietario}
               onChange={(f) =>
@@ -7334,13 +7440,13 @@ function Domicilio({
 
       <div className="card">
         <div className="grid2">
-          <Campo
+          <Campo campo="calle"
             label="Calle *"
             value={datos.calle}
             onChange={(v) => actualizar("calle", v)}
           />
 
-          <Campo
+          <Campo campo="numeroExterior"
             label="Número exterior *"
             value={datos.numeroExterior}
             onChange={(v) =>
@@ -7348,25 +7454,25 @@ function Domicilio({
             }
           />
 
-          <Campo
+          <Campo campo="colonia"
             label="Colonia *"
             value={datos.colonia}
             onChange={(v) => actualizar("colonia", v)}
           />
 
-          <Campo
+          <Campo campo="codigoPostal"
             label="Código postal *"
             value={datos.cp}
             onChange={(v) => actualizar("cp", v)}
           />
 
-          <Campo
+          <Campo campo="municipio"
             label="Municipio *"
             value={datos.municipio}
             onChange={(v) => actualizar("municipio", v)}
           />
 
-<Select
+<Select campo="estado"
   label="Estado *"
   value={datos.estado}
   onChange={(v) =>
@@ -7446,7 +7552,7 @@ function Ingresos({
       <div className="card">
         {fisica ? (
           <div className="grid2">
-            <Select
+            <Select campo="ocupacion"
               label="Actividad *"
               value={datos.ocupacion}
               onChange={(v) =>
@@ -7460,7 +7566,7 @@ function Ingresos({
               ]}
             />
 
-            <Campo
+            <Campo campo="empresaActividad"
               label="Empresa o actividad *"
               value={datos.empresaActividad}
               onChange={(v) =>
@@ -7468,7 +7574,7 @@ function Ingresos({
               }
             />
 
-<Select
+<Select campo="antiguedad"
   label="Antigüedad *"
   value={datos.antiguedad}
   onChange={(v) =>
@@ -7485,7 +7591,7 @@ function Ingresos({
   ]}
 />
 
-<Campo
+<Campo campo="ingreso"
   label="Ingreso mensual *"
   value={formatearMontoInput(
     datos.ingreso
@@ -7500,7 +7606,7 @@ function Ingresos({
           </div>
         ) : (
           <div className="grid2">
-<Campo
+<Campo campo="ventasMensuales"
   label="Ventas mensuales aproximadas *"
   value={formatearMontoInput(
     datos.ventasMensuales
@@ -7513,7 +7619,7 @@ function Ingresos({
   }
 />
 
-<Select
+<Select campo="antiguedad"
   label="Antigüedad de la empresa"
   value={datos.antiguedad}
   onChange={(v) =>
@@ -7561,7 +7667,7 @@ function DocumentosFinancieros({
       <Tracker {...trackerProps} />
 
       <div className="card">
-        <Upload
+        <Upload campo="estadosCuenta"
           titulo="Estados de cuenta — últimos meses *"
           archivo={archivos.estadosCuenta}
           onChange={(f) =>
@@ -7571,7 +7677,7 @@ function DocumentosFinancieros({
 
         {datos.tipoPersona === "fisica" && (
           <>
-            <Upload
+            <Upload campo="comprobanteIngresos"
               titulo="Recibos de nómina / comprobantes de ingresos"
               archivo={archivos.comprobanteIngresos}
               onChange={(f) =>
@@ -7582,7 +7688,7 @@ function DocumentosFinancieros({
               }
             />
 
-            <Upload
+            <Upload campo="declaraciones"
               titulo="Declaraciones fiscales"
               archivo={archivos.declaraciones}
               onChange={(f) =>
@@ -7593,7 +7699,7 @@ function DocumentosFinancieros({
         )}
 
         {datos.tipoPersona === "moral" && (
-          <Upload
+          <Upload campo="estadosFinancieros"
             titulo="Estados financieros *"
             archivo={archivos.estadosFinancieros}
             onChange={(f) =>
@@ -7631,7 +7737,7 @@ function Solicitud({
 
       <div className="card">
         <div className="grid2">
-<Campo
+<Campo campo="montoSolicitado"
   label="Monto solicitado *"
   value={formatearMontoInput(
     datos.montoSolicitado
@@ -7644,7 +7750,7 @@ function Solicitud({
   }
 />
 
-          <Select
+          <Select campo="plazoSolicitado"
             label="Plazo solicitado *"
             value={datos.plazoSolicitado}
             onChange={(v) =>
@@ -7653,7 +7759,7 @@ function Solicitud({
             opciones={["3", "6", "9", "12"]}
           />
 
-          <Select
+          <Select campo="destino"
             label="Destino del crédito *"
             value={datos.destino}
             onChange={(v) =>
@@ -7765,7 +7871,7 @@ function Garantia({
       <Tracker {...trackerProps} />
 
       <div className="card">
-        <Select
+        <Select campo="tipoGarantia"
           label="Tipo de garantía *"
           value={datos.tipoGarantia}
           onChange={(v) =>
@@ -7784,7 +7890,7 @@ function Garantia({
         {datos.tipoGarantia &&
           datos.tipoGarantia !== "Obligado solidario" && (
             <>
-              <Campo
+              <Campo campo="descripcionGarantia"
                 label="Descripción *"
                 value={datos.descripcionGarantia}
                 onChange={(v) =>
@@ -7792,7 +7898,7 @@ function Garantia({
                 }
               />
 
-              <Campo
+              <Campo campo="valorGarantia"
                 label="Valor estimado *"
                 type="number"
                 value={datos.valorGarantia}
@@ -7801,7 +7907,7 @@ function Garantia({
                 }
               />
 
-              <Upload
+              <Upload campo="garantiaDocumentacion"
                 titulo="Documentación de la garantía *"
                 archivo={archivos.garantiaDocumentacion}
                 onChange={(f) =>
@@ -7838,7 +7944,7 @@ function Obligado({
       <Tracker {...trackerProps} />
 
       <div className="card formCard">
-        <Campo
+        <Campo campo="garanteNombre"
           label="Nombre completo *"
           value={datos.garanteNombre}
           onChange={(v) =>
@@ -7846,7 +7952,7 @@ function Obligado({
           }
         />
 
-        <Campo
+        <Campo campo="garanteRfc"
           label="RFC *"
           value={datos.garanteRfc}
           onChange={(v) =>
@@ -7854,7 +7960,7 @@ function Obligado({
           }
         />
 
-        <Campo
+        <Campo campo="garanteTelefono"
           label="Celular *"
           value={datos.garanteTelefono}
           onChange={(v) =>
@@ -7862,7 +7968,7 @@ function Obligado({
           }
         />
 
-        <Campo
+        <Campo campo="garanteCorreo"
           label="Correo *"
           type="email"
           value={datos.garanteCorreo}
@@ -8126,7 +8232,7 @@ function CuentaBanco({
       <Tracker {...trackerProps} />
 
       <div className="card formCard">
-        <Campo
+        <Campo campo="banco"
           label="Banco *"
           value={datos.banco}
           onChange={(v) =>
@@ -8134,7 +8240,7 @@ function CuentaBanco({
           }
         />
 
-        <Campo
+        <Campo campo="clabe"
           label="CLABE interbancaria *"
           value={datos.clabe}
           onChange={(v) =>
@@ -8507,6 +8613,7 @@ function CreditoActivo({
   creditoActivoInfo,
   documentosContractuales,
   abrirDocumento,
+  actualizarCredito,
 }) {
 
 const [seccion, setSeccion] = useState("resumen");
@@ -8738,6 +8845,8 @@ const calendario =
   </div>
 </div>
 
+
+<PagoMercadoPago credito={credito} proximoPago={proximoPago} actualizarCredito={actualizarCredito} />
 
 <div className="creditDocumentsBar">
   <button
@@ -8994,7 +9103,9 @@ const calendario =
                     fontWeight: 700,
                   }}
                 >
-                  Pago recibido
+                  {pago.origen === 'MERCADO_PAGO'
+                    ? 'Pago acreditado por Mercado Pago'
+                    : 'Pago recibido'}
                 </div>
               </div>
 
@@ -9786,19 +9897,24 @@ function bloqueado(paso) {
 
 function Campo({
   label,
+  campo,
   value = "",
   onChange,
   type = "text",
   placeholder = "",
 }) {
+  const { reglas } = useContext(RequisitosPortalContext);
+  const modo = reglaPortal(reglas, campo, label.trim().endsWith('*'));
+  const etiqueta = tituloSegunRegla(label, modo);
   const [mostrarPassword, setMostrarPassword] =
     useState(false);
 
   const esPassword = type === "password";
+  if (modo === 'OCULTO') return null;
 
   return (
     <label className="field">
-      <span>{label}</span>
+      <span>{etiqueta}</span>
 
       <div
         className={
@@ -9816,6 +9932,7 @@ function Campo({
               : type
           }
           value={value}
+          required={modo === 'OBLIGATORIO'}
           placeholder={placeholder}
           autoComplete={
             esPassword
@@ -9888,15 +10005,20 @@ function Campo({
 
 function Select({
   label,
+  campo,
   value,
   onChange,
   opciones,
 }) {
+  const { reglas } = useContext(RequisitosPortalContext);
+  const modo = reglaPortal(reglas, campo, label.trim().endsWith('*'));
+  if (modo === 'OCULTO') return null;
   return (
     <label className="field">
-      <span>{label}</span>
+      <span>{tituloSegunRegla(label, modo)}</span>
 
       <select
+        required={modo === 'OBLIGATORIO'}
         value={value}
         onChange={(e) =>
           onChange(e.target.value)
@@ -9917,9 +10039,13 @@ function Select({
 
 function Upload({
   titulo,
+  campo,
   archivo,
   onChange,
 }) {
+  const { reglas } = useContext(RequisitosPortalContext);
+  const modo = reglaPortal(reglas, campo, titulo.trim().endsWith('*'));
+  const tituloVisible = tituloSegunRegla(titulo, modo);
   const estado = archivo?.estado || "";
 
   const [abriendo, setAbriendo] = useState(false);
