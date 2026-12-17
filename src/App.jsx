@@ -119,10 +119,47 @@ const CAMPOS_MINIMOS = new Set([
   'nombre', 'apellidoPaterno', 'rfc', 'razonSocial', 'rfcEmpresa',
   'montoSolicitado', 'plazoSolicitado', 'correo', 'celular', 'password'
 ]);
+const CAMPOS_SOLO_PERSONA_FISICA = new Set([
+  'nombre', 'apellidoPaterno', 'apellidoMaterno', 'rfc', 'curp',
+  'fechaNacimiento', 'estadoCivil', 'regimenMatrimonial', 'dependientes',
+  'conyugeNombre', 'conyugeCurp', 'conyugeRfc',
+  'ocupacion', 'empresaActividad', 'ingreso'
+]);
+const CAMPOS_SOLO_PERSONA_MORAL = new Set([
+  'razonSocial', 'rfcEmpresa', 'fechaConstitucion', 'actividadEconomica',
+  'giroMercantil', 'nacionalidadEmpresa', 'representanteLegal',
+  'rfcRepresentante', 'curpRepresentante', 'propietarioReal',
+  'rfcPropietarioReal', 'ventasMensuales'
+]);
+
+const ETIQUETAS_RFC = {
+  rfc: 'RFC de la persona física',
+  rfcEmpresa: 'RFC de la empresa',
+  rfcRepresentante: 'RFC del representante legal',
+  rfcPropietarioReal: 'RFC del beneficiario controlador',
+  conyugeRfc: 'RFC del cónyuge',
+};
+
+function campoAplicaAlSolicitante(campo, datos) {
+  if (datos.tipoPersona === 'moral') {
+    return !CAMPOS_SOLO_PERSONA_FISICA.has(campo)
+      && !campo.startsWith('pf') && !campo.startsWith('conyuge');
+  }
+  if (datos.tipoPersona === 'fisica') {
+    if (CAMPOS_SOLO_PERSONA_MORAL.has(campo) || campo.startsWith('pm')) return false;
+    if (campo === 'regimenMatrimonial') return datos.estadoCivil === 'Casado';
+    if (campo.startsWith('conyuge')) {
+      return datos.estadoCivil === 'Casado' && datos.regimenMatrimonial === 'Sociedad conyugal';
+    }
+    return true;
+  }
+  return false;
+}
+
 function reglaPortal(reglas, campo, obligatorioBase = false) {
-  if (!campo || !reglas || !Object.prototype.hasOwnProperty.call(reglas,campo))
-    return obligatorioBase ? 'OBLIGATORIO' : 'OPCIONAL';
   if (CAMPOS_MINIMOS.has(campo)) return 'OBLIGATORIO';
+  if (!campo || !reglas || !Object.prototype.hasOwnProperty.call(reglas, campo))
+    return obligatorioBase ? 'OBLIGATORIO' : 'OPCIONAL';
   const item = reglas[campo];
   if (item.visible === false) return 'OCULTO';
   return item.obligatorio === true ? 'OBLIGATORIO' : 'OPCIONAL';
@@ -3227,13 +3264,28 @@ function validarTipoPersona() {
     ir("datosSolicitante");
   }
 
+function validarRFCsObligatorios() {
+  const claves = datos.tipoPersona === "moral"
+    ? ["rfcEmpresa", "rfcRepresentante", "rfcPropietarioReal"]
+    : ["rfc", "conyugeRfc"];
+
+  for (const clave of claves) {
+    if (!campoAplicaAlSolicitante(clave, datos)) continue;
+    if (!faltaDato(clave, datos[clave], clave === "conyugeRfc")) continue;
+    mostrarError(`Completa el ${ETIQUETAS_RFC[clave]} en Datos del solicitante.`);
+    return false;
+  }
+  return true;
+}
+
 async function validarDatosSolicitante() {
+  if (!validarRFCsObligatorios()) return;
+
   if (datos.tipoPersona === "fisica") {
     if (
       faltaDato('nombre', datos.nombre) ||
       faltaDato('apellidoPaterno', datos.apellidoPaterno) ||
       faltaDato('curp', datos.curp) ||
-      faltaDato('rfc', datos.rfc) ||
       faltaDato('fechaNacimiento', datos.nacimiento) ||
       faltaDato('estadoCivil', datos.estadoCivil)
     ) {
@@ -3289,8 +3341,7 @@ async function validarDatosSolicitante() {
     ) {
       if (
         faltaDato('conyugeNombre', datos.conyugeNombre) ||
-        faltaDato('conyugeCurp', datos.conyugeCurp) ||
-        faltaDato('conyugeRfc', datos.conyugeRfc)
+        faltaDato('conyugeCurp', datos.conyugeCurp)
       ) {
         mostrarError(
           "Completa la información del cónyuge."
@@ -3323,7 +3374,6 @@ async function validarDatosSolicitante() {
   if (datos.tipoPersona === "moral") {
     if (
       faltaDato('razonSocial', datos.razonSocial) ||
-      faltaDato('rfcEmpresa', datos.rfcEmpresa) ||
       faltaDato('fechaConstitucion', datos.fechaConstitucion) ||
       faltaDato('actividadEconomica', datos.actividadEconomica) ||
       faltaDato('representanteLegal', datos.representanteLegal) ||
@@ -3560,6 +3610,7 @@ async function validarDatosSolicitante() {
 // Configuracion > Portal de clientes > Formulario publico actual.
 // Solo se evalúan campos realmente presentes en este formulario.
 function validarCamposConfigurados() {
+  if (!validarRFCsObligatorios()) return false;
   if (!reglasPortal) return true;
   const documentos = new Set([
     'pfIneFrente','pfIneReverso','pfComprobanteDomicilio','pfCsf',
@@ -3582,13 +3633,11 @@ function validarCamposConfigurados() {
   ]);
   const alias = { fechaNacimiento: 'nacimiento', codigoPostal: 'cp' };
   for (const [campo] of Object.entries(reglasPortal)) {
-    if (!requisitoExigido(campo, false)) continue;
-    if (campo.startsWith('conyuge') &&
-      !(datos.estadoCivil === 'Casado' && datos.regimenMatrimonial === 'Sociedad conyugal')) continue;
+    if (!campoAplicaAlSolicitante(campo, datos) || !requisitoExigido(campo, false)) continue;
+    // Los RFC se verifican también en la pantalla de datos del solicitante.
+    if (Object.prototype.hasOwnProperty.call(ETIQUETAS_RFC, campo)) continue;
     // Los documentos de garantías/etapas posteriores no se exigen al enviar la solicitud inicial.
     if (documentos.has(campo)) {
-      if (datos.tipoPersona === 'fisica' && campo.startsWith('pm')) continue;
-      if (datos.tipoPersona === 'moral' && (campo.startsWith('pf') || campo.startsWith('conyuge'))) continue;
       if (!documentoExiste(campo)) {
         mostrarError('Falta un documento obligatorio configurado: ' + campo);
         return false;
@@ -4080,12 +4129,15 @@ async function abrirDocumento(tipo) {
 
   // El catalogo existente portal_obtener_requisitos proviene del
   // editor "Formulario publico actual" de Operaciones / Configuracion.
-  const [reglasPortal, setReglasPortal] = useState(null);
+  const [configuracionPortal, setConfiguracionPortal] = useState(null);
+  const reglasPortal = configuracionPortal?.tipo === datos.tipoPersona
+    ? configuracionPortal.reglas
+    : null;
   useEffect(() => {
     let vigente = true;
     const tipo = datos.tipoPersona;
-    if (!['fisica', 'moral'].includes(tipo)) { setReglasPortal(null); return; }
-    setReglasPortal(null);
+    setConfiguracionPortal(null);
+    if (!['fisica', 'moral'].includes(tipo)) return;
     supabase.rpc('portal_obtener_requisitos', {
       p_codigo: 'TRISAL', p_tipo_persona: tipo
     }).then(({ data, error }) => {
@@ -4096,7 +4148,7 @@ async function abrirDocumento(tipo) {
         if (typeof r.clave === 'string' && r.clave.length < 90)
           reglas[r.clave] = { visible: r.visible !== false, obligatorio: r.obligatorio === true };
       }
-      setReglasPortal(reglas);
+      setConfiguracionPortal({ tipo, reglas });
     }).catch(() => {});
     return () => { vigente = false; };
   }, [datos.tipoPersona]);
@@ -6167,7 +6219,7 @@ function DatosSolicitante({
             />
 
 <Campo campo="rfcEmpresa"
-  label="RFC *"
+  label="RFC de la empresa *"
   value={datos.rfcEmpresa}
   onChange={(v) =>
     actualizar("rfcEmpresa", v)
@@ -6220,7 +6272,7 @@ function DatosSolicitante({
             />
 
             <Campo campo="rfcRepresentante"
-              label="RFC"
+              label="RFC del representante legal"
               value={datos.rfcRepresentante}
               onChange={(v) =>
                 actualizar("rfcRepresentante", v)
@@ -6250,7 +6302,7 @@ function DatosSolicitante({
             />
 
             <Campo campo="rfcPropietarioReal"
-              label="RFC"
+              label="RFC del beneficiario controlador"
               value={datos.rfcPropietarioReal}
               onChange={(v) =>
                 actualizar("rfcPropietarioReal", v)
