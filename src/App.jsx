@@ -164,6 +164,19 @@ function limpiarMontoInput(valor) {
 }
 
 
+function validarCondicionesProducto(producto, datos) {
+  if (!producto) return "Selecciona un producto de crédito disponible.";
+  const monto = Number(datos.montoSolicitado);
+  const plazo = Number(datos.plazoSolicitado);
+  if (!Number.isFinite(monto) || monto < producto.monto_minimo || monto > producto.monto_maximo) {
+    return "Ingresa un monto dentro del rango del producto.";
+  }
+  if (!Number.isInteger(plazo) || plazo < producto.plazo_minimo || plazo > producto.plazo_maximo) {
+    return "Selecciona un plazo dentro del rango del producto.";
+  }
+  return "";
+}
+
 function identidadMinimaCompleta(datos) {
   if (datos?.tipoPersona === "fisica") {
     return Boolean(String(datos.nombre || "").trim() &&
@@ -190,6 +203,27 @@ const [pantalla, setPantalla] = useState(() => {
   const [legalAbierto, setLegalAbierto] = useState(false);
 
   const [usuario, setUsuario] = useState(null);
+  const [productosWeb, setProductosWeb] = useState([]);
+  const [estadoCatalogo, setEstadoCatalogo] = useState("cargando");
+  const [intentoCatalogo, setIntentoCatalogo] = useState(0);
+
+  useEffect(() => {
+    if (pantalla !== "simulacion") return undefined;
+    let vigente = true;
+    setEstadoCatalogo("cargando");
+    supabase.rpc("trisal_listar_productos_web").then(({ data, error }) => {
+      if (!vigente) return;
+      if (error || !Array.isArray(data)) {
+        setEstadoCatalogo("error");
+        return;
+      }
+      setProductosWeb([...data].sort((a, b) => a.nombre.localeCompare(b.nombre, "es-MX")));
+      setEstadoCatalogo("listo");
+    }, () => {
+      if (vigente) setEstadoCatalogo("error");
+    });
+    return () => { vigente = false; };
+  }, [pantalla, intentoCatalogo]);
 
 const recuperacionActivaRef = useRef(
   sessionStorage.getItem("trisal_recuperando_password") === "1"
@@ -294,6 +328,7 @@ const yaRecuperoRef = useRef(false);
 
   const [datos, setDatos] = useState({
     /* CRÉDITO */
+    productoVersionId: "",
     montoSolicitado: "",
     plazoSolicitado: "",
     destino: "",
@@ -3564,16 +3599,13 @@ function curpValida(valor) {
   ========================================================= */
 
   function validarSimulacion() {
-    if (!esNumeroPositivo(datos.montoSolicitado)) {
-      mostrarError("Ingresa un monto solicitado mayor a cero.");
+    if (estadoCatalogo !== "listo") return;
+    const productoWeb = productosWeb.find(({ version_id }) => version_id === datos.productoVersionId);
+    const error = validarCondicionesProducto(productoWeb, datos);
+    if (error) {
+      mostrarError(error);
       return;
     }
-
-    if (!esNumeroPositivo(datos.plazoSolicitado)) {
-      mostrarError("Selecciona un plazo válido.");
-      return;
-    }
-
     ir("tipoPersona");
   }
 
@@ -4201,6 +4233,7 @@ setCreditoActivoInfo({
 });
 
 setDatos({
+    productoVersionId: "",
     montoSolicitado: "",
     plazoSolicitado: "",
     destino: "",
@@ -4898,6 +4931,15 @@ async function abrirDocumento(tipo) {
             datos={datos}
             actualizar={actualizar}
             continuar={validarSimulacion}
+            productosWeb={productosWeb}
+            estadoCatalogo={estadoCatalogo}
+            recargarCatalogo={() => setIntentoCatalogo((intento) => intento + 1)}
+            seleccionarProducto={(versionId) => setDatos((prev) => ({
+              ...prev,
+              productoVersionId: versionId,
+              montoSolicitado: "",
+              plazoSolicitado: "",
+            }))}
             trackerProps={{
               pasoActual: 1,
               pasoMaximo,
@@ -5844,64 +5886,81 @@ function Simulacion({
   actualizar,
   continuar,
   trackerProps,
+  productosWeb,
+  estadoCatalogo,
+  recargarCatalogo,
+  seleccionarProducto,
 }) {
-  const simulacionCompleta =
-    Number(datos.montoSolicitado) > 0 &&
-    Boolean(datos.plazoSolicitado);
+  const producto = productosWeb.find(({ version_id }) => version_id === datos.productoVersionId);
+  const formatoMonto = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" });
+  const simulacionCompleta = estadoCatalogo === "listo" && !validarCondicionesProducto(producto, datos);
 
   return (
     <Pagina
       titulo="¿Cuánto necesitas?"
-      subtitulo="Elige monto y plazo. Las condiciones financieras se determinarán después del análisis."
+      subtitulo="Elige el producto, monto y plazo. Las condiciones financieras se determinarán después del análisis."
     >
       <Tracker {...trackerProps} />
 
       <div className="card formCard">
-<Campo campo="montoSolicitado"
-  label="Monto solicitado *"
-  value={formatearMontoInput(
-    datos.montoSolicitado
-  )}
-  onChange={(v) =>
-    actualizar(
-      "montoSolicitado",
-      limpiarMontoInput(v)
-    )
-  }
-/>
-
-        <label className="label">
-          Plazo solicitado *
-        </label>
-
-        <div className="optionRow">
-          {["3", "6", "9", "12"].map((mes) => (
-            <button
-              key={mes}
-              type="button"
-              className={
-                datos.plazoSolicitado === mes
-                  ? "optionButton selectedOption"
-                  : "optionButton"
-              }
-              onClick={() =>
-                actualizar("plazoSolicitado", mes)
-              }
-            >
-              {mes} meses
+        {estadoCatalogo === "cargando" && <p role="status">Cargando productos disponibles…</p>}
+        {estadoCatalogo === "error" && (
+          <>
+            <p role="alert">No pudimos cargar los productos.</p>
+            <button type="button" className="optionButton" onClick={recargarCatalogo}>
+              Volver a intentar
             </button>
-          ))}
-        </div>
-
-        <div className="formAction">
-          <button
-            className="primary"
-            onClick={continuar}
-            disabled={!simulacionCompleta}
-          >
-            Continuar
-          </button>
-        </div>
+          </>
+        )}
+        {estadoCatalogo === "listo" && productosWeb.length === 0 && (
+          <p role="status">Por ahora no hay productos disponibles para solicitar en línea.</p>
+        )}
+        {estadoCatalogo === "listo" && productosWeb.length > 0 && (
+          <label className="field">
+            <span>Producto de crédito *</span>
+            <select
+              required
+              value={producto?.version_id || ""}
+              onChange={(evento) => seleccionarProducto(evento.target.value)}
+            >
+              <option value="">Selecciona un producto</option>
+              {productosWeb.map((opcion) => (
+                <option key={opcion.version_id} value={opcion.version_id}>
+                  {opcion.nombre}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {estadoCatalogo === "listo" && producto && (
+          <>
+            <Campo
+              campo="montoSolicitado"
+              label="Monto solicitado *"
+              value={formatearMontoInput(datos.montoSolicitado)}
+              onChange={(valor) => actualizar("montoSolicitado", limpiarMontoInput(valor))}
+            />
+            <p>{formatoMonto.format(producto.monto_minimo)} a {formatoMonto.format(producto.monto_maximo)} MXN</p>
+            <label className="field">
+              <span>Plazo solicitado (meses) *</span>
+              <input
+                type="number"
+                required
+                min={producto.plazo_minimo}
+                max={producto.plazo_maximo}
+                step="1"
+                value={datos.plazoSolicitado}
+                onChange={(evento) => actualizar("plazoSolicitado", evento.target.value)}
+              />
+            </label>
+            <p>De {producto.plazo_minimo} a {producto.plazo_maximo} meses.</p>
+            <div className="formAction">
+              <button className="primary" onClick={continuar} disabled={!simulacionCompleta}>
+                Continuar
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </Pagina>
   );
