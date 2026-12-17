@@ -448,6 +448,23 @@ fechaPrimerPago: "",
     catAprobado: "",
   });
 
+  useEffect(() => {
+    if (pantalla !== "simulacion" || estadoCatalogo !== "listo"
+        || solicitudId || productosWeb.length !== 1) return;
+    const versionId = productosWeb[0].version_id;
+
+    setDatos((prev) => {
+      if (prev.productoVersionId === versionId) return prev;
+
+      return {
+        ...prev,
+        productoVersionId: versionId,
+        montoSolicitado: prev.productoVersionId ? "" : prev.montoSolicitado,
+        plazoSolicitado: prev.productoVersionId ? "" : prev.plazoSolicitado,
+      };
+    });
+  }, [pantalla, estadoCatalogo, productosWeb, solicitudId]);
+
   const empresa = {
     razonSocial: "FDG5 SERVICIOS, S.A. DE C.V., SOFOM, E.N.R.",
     marca: "TRISAL",
@@ -5141,7 +5158,9 @@ function Simulacion({
   return (
     <Pagina
       titulo="¿Cuánto necesitas?"
-      subtitulo="Elige el producto, monto y plazo. Las condiciones financieras se determinarán después del análisis."
+      subtitulo={productosWeb.length > 1 && !folioBloqueado
+        ? "Elige el producto, monto y plazo. Las condiciones financieras se determinarán después del análisis."
+        : "Elige monto y plazo. Las condiciones financieras se determinarán después del análisis."}
     >
       <Tracker {...trackerProps} />
 
@@ -5158,7 +5177,13 @@ function Simulacion({
         {estadoCatalogo === "listo" && productosWeb.length === 0 && (
           <p role="status">Por ahora no hay productos disponibles para solicitar en línea.</p>
         )}
-        {estadoCatalogo === "listo" && productosWeb.length > 0 && (
+        {estadoCatalogo === "listo" && folioBloqueado && !producto && productosWeb.length > 0 && (
+          <p role="status">Consulta tu folio en Mi solicitud.</p>
+        )}
+        {estadoCatalogo === "listo" && producto && (productosWeb.length === 1 || folioBloqueado) && (
+          <p>Producto de crédito <strong>{producto.nombre}</strong></p>
+        )}
+        {estadoCatalogo === "listo" && productosWeb.length > 1 && !folioBloqueado && (
           <label className="field">
             <span>Producto de crédito *</span>
             <select
