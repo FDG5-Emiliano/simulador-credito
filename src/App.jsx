@@ -164,6 +164,35 @@ function limpiarMontoInput(valor) {
 }
 
 
+async function documentoWebV2(accion, aplicacionId, datos = {}) {
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error || !session?.access_token) throw new Error("Inicia sesión para consultar tus documentos.");
+  const respuesta = await fetch("/api/documentos-solicitud-web", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify({ accion, aplicacion_id: aplicacionId, datos }),
+  });
+  const salida = await respuesta.json();
+  if (!respuesta.ok || !salida?.ok) throw new Error(salida?.error || "DOCUMENT_OPERATION_FAILED");
+  return salida;
+}
+
+function documentoWebParaPantalla(documento, aplicacionId) {
+  return {
+    id: documento.id,
+    name: documento.nombre || documento.codigo,
+    estado: documento.revision === "VALIDADO" ? "APPROVED"
+      : documento.revision === "RECHAZADO" ? "REJECTED" : "PENDING",
+    subidoEn: documento.creado_en || null,
+    aplicacionId,
+    webV2: true,
+    remoto: true,
+  };
+}
+
 function validarCondicionesProducto(producto, datos) {
   if (!producto) return "Selecciona un producto de crédito disponible.";
   const monto = Number(datos.montoSolicitado);
@@ -1041,295 +1070,65 @@ if (solicitudViva?.id) {
   return solicitudViva.id;
 }
 
-  /*
-    4. Sólo llegamos aquí cuando realmente
-    NO existe ninguna solicitud viva.
+  if (!identidadMinimaCompleta(datos)) return null;
+  if (!datos.productoVersionId) throw new Error("Selecciona un producto antes de crear tu solicitud.");
 
-    Entonces sí podemos crear una nueva.
-  */
-  if (!identidadMinimaCompleta(datos)) {
-    return null;
+  const { data: creada, error } = await supabase.rpc("trisal_iniciar_borrador_web_v2", {
+    p_version: datos.productoVersionId,
+    p_monto: numeroObligatorio(datos.montoSolicitado),
+    p_plazo: numeroObligatorio(datos.plazoSolicitado),
+    p_tipo: datos.tipoPersona,
+    p_destino: datos.destino || null,
+    p_reintento: crypto.randomUUID(),
+  });
+  if (error?.message === "CUSTOMER_IDENTITY_REQUIRED") {
+    throw new Error("Tu cuenta aún debe vincularse a un registro de cliente de TRISAL. Comunícate con Operaciones.");
   }
+  if (error) throw error;
+  if (!creada?.ok || !creada.aplicacion_id) throw new Error("No se confirmó el alta de tu solicitud.");
 
-  const ahora =
-    new Date().toISOString();
+  setSolicitudId(creada.aplicacion_id);
+  setFolio(creada.folio || "");
+  setEstadoSolicitud(creada.estado);
+  setDatos((prev) => ({ ...prev, canalSolicitudV2: true }));
+  return creada.aplicacion_id;
+}
 
-  const datosSeguros = {
-    ...datos,
-    password: "",
-  };
-
-const payload = {
-  sofom_id: "22cb6baf-0292-4ee3-80cd-3dc8f1fdfe37",
-  user_id: userId,
-  tipo_persona: datos.tipoPersona,
-    nombre: obtenerNombreSolicitud() || null,
-    correo: datos.correo || usuario?.email || null,
-    celular: datos.celular || null,
-    monto: numeroONull(datos.montoSolicitado),
-    plazo: numeroONull(datos.plazoSolicitado),
-    destino: datos.destino || null,
-
-    estado: "DRAFT",
-
-    pantalla_actual:
-      pantalla || "simulacion",
-
-    datos_borrador: {
-      datos:
-        datosSeguros,
-
+async function guardarDatosWebV2(id, destino, datosActuales) {
+  const datosSeguros = { ...datosActuales };
+  delete datosSeguros.password;
+  const { data, error } = await supabase.rpc("trisal_guardar_borrador_web_v2", {
+    p_app: id,
+    p_pantalla: destino,
+    p_borrador: {
+      datos: datosSeguros,
       consentimientos,
-
       pasoMaximo,
-
       ultimaPantallaPorPaso,
     },
-
-    actualizado_en: ahora,
-  };
-
-  const {
-    data: creada,
-    error: crearError,
-  } = await supabase
-    .from("Aplicaciones")
-    .insert(payload)
-    .select(`
-      id,
-      folio,
-      estado,
-      pantalla_actual
-    `)
-    .single();
-
-  /*
-    Protección adicional ante dos llamadas
-    simultáneas.
-  */
-if (
-  crearError?.code === "23505"
-) {
-  const {
-    data: existente,
-    error: recuperarError,
-  } = await supabase
-    .from("Aplicaciones")
-    .select(`
-      id,
-      folio,
-      estado,
-      pantalla_actual
-    `)
-    .eq("user_id", userId)
-    .in(
-      "estado",
-      ESTADOS_SOLICITUD_VIVA
-    )
-    .order("actualizado_en", {
-      ascending: false,
-    })
-    .limit(1)
-    .maybeSingle();
-
-  if (recuperarError) {
-    throw recuperarError;
-  }
-
-  if (!existente?.id) {
-    throw new Error(
-      "Existe una solicitud activa, pero no pudimos recuperarla."
-    );
-  }
-
-  setSolicitudId(existente.id);
-  setFolio(existente.folio || "");
-  setEstadoSolicitud(existente.estado);
-
-  return existente.id;
+  });
+  if (error) throw error;
+  if (!data?.ok) throw new Error("No se pudo confirmar el guardado de tu solicitud.");
+  return data;
 }
 
-/*
-  Si hubo otro error distinto a 23505,
-  sí lo lanzamos.
-*/
-if (crearError) {
-  throw crearError;
-}
-
-if (!creada?.id) {
-  throw new Error(
-    "La solicitud fue creada, pero no pudimos recuperarla."
-  );
-}
-
-setSolicitudId(creada.id);
-setFolio(creada.folio || "");
-setEstadoSolicitud(creada.estado);
-
-return creada.id;
-} // ← ESTE CIERRA obtenerOCrearDraft()
-
-
-async function ejecutarGuardadoBorrador(
-  pantallaDestino = pantalla
-) {
-  if (!usuario?.id) {
-    return null;
-  }
-
+async function ejecutarGuardadoBorrador(pantallaDestino = pantalla) {
+  const pantallasBorrador = [
+    "simulacion", "tipoPersona", "consentimientos", "datosSolicitante", "pep",
+    "documentosIdentidad", "domicilio", "ingresos", "documentosFinancieros",
+    "solicitud", "revision",
+  ];
+  if (!usuario?.id || !pantallasBorrador.includes(pantallaDestino) ||
+      !identidadMinimaCompleta(datos)) return null;
   try {
-    /*
-      obtenerOCrearDraft() es ahora el ÚNICO
-      encargado de buscar o crear el DRAFT.
-
-      Esta función solamente guarda cambios.
-    */
-    const id = await obtenerOCrearDraft( usuario.id );
-
-    const { data: solicitudEstado, error: estadoError } =
-  await supabase
-    .from("Aplicaciones")
-    .select("estado")
-    .eq("id", id)
-    .eq("user_id", usuario.id)
-    .single();
-
-if (estadoError) {
-  throw estadoError;
-}
-
-if (solicitudEstado.estado !== "DRAFT") {
-  // La solicitud ya avanzó.
-  // No sobrescribimos sus datos.
-  return id;
-}
-    if (!id) {
-      throw new Error(
-        "No se pudo obtener la solicitud."
-      );
-    }
-
-    const datosSeguros = {
-      ...datos,
-      password: "",
-    };
-
-    const ahora =
-      new Date().toISOString();
-
-    const payload = {
-      tipo_persona:
-        datos.tipoPersona || null,
-
-      nombre:
-        obtenerNombreSolicitud() ||
-        null,
-
-      correo:
-        datos.correo ||
-        usuario.email ||
-        null,
-
-      celular:
-        datos.celular || null,
-
-      monto:
-        numeroONull(
-          datos.montoSolicitado
-        ),
-
-      plazo:
-        numeroONull(
-          datos.plazoSolicitado
-        ),
-
-      destino:
-        datos.destino || null,
-
-      ingreso:
-        datos.tipoPersona ===
-        "fisica"
-          ? numeroONull(
-              datos.ingreso
-            )
-          : numeroONull(
-              datos.ventasMensuales
-            ),
-
-      /*
-        Ya NO dejamos que el cliente
-        determine con/sin garantía.
-
-        Estos campos se definirán
-        posteriormente en análisis.
-      */
-      tipo_credito:
-        null,
-
-      es_pep:
-        datos.esPep === "si"
-          ? true
-          : datos.esPep === "no"
-          ? false
-          : null,
-
-      tipo_pep:
-        datos.esPep === "no"
-          ? "NO_PEP"
-          : datos.tipoPep || null,
-
-      detalle_pep:
-        datos.esPep === "si"
-          ? datos.detallePep || null
-          : null,
-
-      declaracion_pep_aceptada:
-        Boolean(
-          datos.declaracionPepAceptada
-        ),
-
-      declaracion_pep_fecha:
-        datos.declaracionPepFecha ||
-        null,
-
-      pantalla_actual:
-        pantallaDestino,
-
-      datos_borrador: {
-        datos:
-          datosSeguros,
-
-        consentimientos,
-
-        pasoMaximo,
-
-        ultimaPantallaPorPaso,
-      },
-
-      actualizado_en:
-        ahora,
-    };
-
-    const { data: confirmado, error } = await supabase
-      .from("Aplicaciones")
-      .update(payload)
-      .eq("id", id)
-      .eq("user_id", usuario.id)
-      .eq("estado", "DRAFT")
-      .select("id")
-      .maybeSingle();
-
-    if (error) throw error;
-    if (!confirmado?.id) throw new Error("No se confirmó el guardado del borrador DRAFT.");
+    const id = await obtenerOCrearDraft(usuario.id);
+    if (!id) return null;
+    const guardado = await guardarDatosWebV2(id, pantallaDestino, datos);
+    if (guardado.estado === "DRAFT") setDatos((prev) => ({ ...prev, canalSolicitudV2: true }));
     return id;
   } catch (error) {
-    console.error(
-      "Error guardando borrador:",
-      error
-    );
-
-    setMensajeError("No se guardaron los últimos cambios. Revisa tu conexión e inténtalo nuevamente.");
+    console.error("Error guardando borrador V2:", error?.code || error?.message);
+    setMensajeError(error?.message || "No se guardaron los últimos cambios.");
     return null;
   }
 }
@@ -1357,8 +1156,16 @@ function guardarBorradorSupabase(
   return tarea;
 }
 
-  async function cargarDocumentos(aplicacionId) {
+  async function cargarDocumentos(aplicacionId, canalWebV2 = false) {
     if (!aplicacionId) return;
+    if (canalWebV2) {
+      const { archivos: lista } = await documentoWebV2("LISTAR", aplicacionId);
+      const recuperados = Object.fromEntries(
+        lista.map((archivo) => [archivo.codigo, documentoWebParaPantalla(archivo, aplicacionId)])
+      );
+      setArchivos(recuperados);
+      return recuperados;
+    }
 
     const { data, error } = await supabase
       .from("DocumentosSolicitud")
@@ -2280,7 +2087,7 @@ setGarantiaSolicitadaEn(
 );
 
       const documentosRecuperados =
-  await cargarDocumentos(data.id);
+  await cargarDocumentos(data.id, data.datos_borrador?.datos?.canalSolicitudV2 === true);
 
 const documentosRechazados =
   Object.entries(documentosRecuperados || {})
@@ -3237,290 +3044,51 @@ async function asegurarSolicitudId() {
 
   async function seleccionarArchivo(campo, archivo) {
     if (!archivo) return;
-
     setMensajeError("");
     setMensajeInfo("");
 
-    const tiposPermitidos = ["application/pdf", "image/jpeg", "image/png"];
-    const limiteBytes = 15 * 1024 * 1024;
-
-    if (!tiposPermitidos.includes(archivo.type)) {
+    if (!["application/pdf", "image/jpeg", "image/png"].includes(archivo.type)) {
       mostrarError("El documento debe ser PDF, JPG o PNG.");
       return;
     }
-
-    if (archivo.size > limiteBytes) {
-      mostrarError("El documento no puede pesar más de 15 MB.");
+    if (archivo.size < 1 || archivo.size > 15 * 1024 * 1024) {
+      mostrarError("El documento debe pesar entre 1 byte y 15 MB.");
       return;
     }
 
-    const documentoAnterior = archivos[campo] || null;
-
+    const anterior = archivos[campo];
     setArchivos((prev) => ({
-      ...prev,
-      [campo]: {
-        ...documentoAnterior,
-        name: archivo.name,
-        estado: "UPLOADING",
-        observaciones: "",
-      },
+      ...prev, [campo]: { ...anterior, name: archivo.name, estado: "UPLOADING" },
     }));
 
-    let documentoActualAnterior = null;
-    let storagePathNuevo = null;
-
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (!session?.user) {
-        throw new Error("Necesitas iniciar sesión para subir documentos.");
-      }
-
-      const aplicacionId = await asegurarSolicitudId();
-
-      /*
-        Buscamos la última versión histórica para calcular
-        el número de la siguiente versión.
-      */
-      const { data: ultimaVersion, error: errorVersion } = await supabase
-        .from("DocumentosSolicitud")
-        .select("id, version, es_actual, estado")
-        .eq("aplicacion_id", aplicacionId)
-        .eq("tipo_documento", campo)
-        .order("version", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (errorVersion) throw errorVersion;
-
-      const nuevaVersion = Number(ultimaVersion?.version || 0) + 1;
-      documentoActualAnterior = ultimaVersion?.es_actual ? ultimaVersion : null;
-
-      const extension = (archivo.name.split(".").pop() || "pdf")
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, "");
-
-      const nombreSeguro = archivo.name
-        .replace(/\.[^/.]+$/, "")
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[^a-zA-Z0-9_-]+/g, "_")
-        .slice(0, 60);
-
-      storagePathNuevo = `${session.user.id}/${aplicacionId}/${campo}/v${nuevaVersion}_${Date.now()}_${nombreSeguro}.${extension}`;
-
-      /*
-        Primero subimos el nuevo archivo. El anterior NO se elimina.
-        Así conservamos historial físico en Storage.
-      */
-      const { error: errorStorage } = await supabase.storage
-        .from(DOCUMENTOS_BUCKET)
-        .upload(storagePathNuevo, archivo, {
-          upsert: false,
+      const id = await asegurarSolicitudId();
+      const permiso = await documentoWebV2("AUTORIZAR", id, {
+        codigo: campo, nombre: archivo.name, mime: archivo.type, bytes: archivo.size,
+      });
+      const { error } = await supabase.storage
+        .from(permiso.bucket).uploadToSignedUrl(permiso.path, permiso.token, archivo, {
           contentType: archivo.type,
         });
+      if (error) throw error;
 
-      if (errorStorage) throw errorStorage;
-
-      /*
-        La versión anterior deja de ser la actual, pero permanece
-        intacta en la tabla y en Storage para auditoría.
-      */
-      if (documentoActualAnterior?.id) {
-        const { error: errorAnterior } = await supabase
-          .from("DocumentosSolicitud")
-          .update({
-            es_actual: false,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", documentoActualAnterior.id);
-
-        if (errorAnterior) throw errorAnterior;
-      }
-
-      const { data: registro, error: errorRegistro } = await supabase
-        .from("DocumentosSolicitud")
-        .insert({
-          aplicacion_id: aplicacionId,
-          tipo_documento: campo,
-          nombre_archivo: archivo.name,
-          storage_path: storagePathNuevo,
-          estado: "PENDING",
-          observaciones: null,
-          revisado_por: null,
-          revisado_en: null,
-          version: nuevaVersion,
-          es_actual: true,
-          reemplaza_documento_id: documentoActualAnterior?.id || null,
-          subido_por: session.user.id,
-          subido_en: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .select(
-          "id, tipo_documento, nombre_archivo, storage_path, estado, observaciones, version, subido_en"
-        )
-        .single();
-
-      if (errorRegistro) {
-        /*
-          Si algo falla al crear la nueva fila, tratamos de restaurar
-          la versión anterior como actual para no dejar el expediente
-          sin documento vigente.
-        */
-        if (documentoActualAnterior?.id) {
-          await supabase
-            .from("DocumentosSolicitud")
-            .update({ es_actual: true })
-            .eq("id", documentoActualAnterior.id);
-        }
-
-        throw errorRegistro;
-      }
-
-setArchivos((prev) => ({
-  ...prev,
-  [campo]: {
-    id: registro.id,
-    name: registro.nombre_archivo,
-    storagePath: registro.storage_path,
-    estado: registro.estado,
-    observaciones:
-      registro.observaciones || "",
-    version: registro.version,
-    subidoEn: registro.subido_en,
-    remoto: true,
-  },
-}));
-
-/*
-  Si el cliente acaba de sustituir un documento
-  rechazado, comprobamos si todavía queda algún
-  documento vigente REJECTED.
-
-  Sólo cuando ya no quede ninguno regresamos la
-  solicitud a IN_ANALYSIS.
-*/
-if (
-  documentoActualAnterior?.estado ===
-  "REJECTED"
-) {
-  const {
-    data: rechazadosRestantes,
-    error: errorRechazados,
-  } = await supabase
-    .from("DocumentosSolicitud")
-    .select("id")
-    .eq("aplicacion_id", aplicacionId)
-    .eq("es_actual", true)
-    .eq("estado", "REJECTED")
-    .limit(1);
-
-  if (errorRechazados) {
-    throw errorRechazados;
-  }
-
-  /*
-    Si éste era el último documento rechazado,
-    devolvemos el expediente a análisis.
-  */
-if (
-  !rechazadosRestantes ||
-  rechazadosRestantes.length === 0
-) {
-  const ahora =
-    new Date().toISOString();
-
-  const {
-    error: errorSolicitud,
-  } = await supabase
-    .from("Aplicaciones")
-    .update({
-      estado: "IN_ANALYSIS",
-      pantalla_actual: "enRevision",
-      actualizado_en: ahora,
-    })
-    .eq("id", aplicacionId);
-
-  if (errorSolicitud) {
-    throw errorSolicitud;
-  }
-
-  /*
-    Conservamos explícitamente la MISMA
-    solicitud que acabamos de actualizar.
-  */
-  setSolicitudId(aplicacionId);
-
-  setEstadoSolicitud(
-    "IN_ANALYSIS"
-  );
-
-  setPantalla(
-    "enRevision"
-  );
-
-  setPasoMaximo((prev) =>
-    Math.max(prev, 3)
-  );
-
-  setMensajeInfo(
-    "Documento corregido y enviado nuevamente a revisión."
-  );
-
-  return;
-}
-}
-
-setMensajeInfo(
-  "Documento cargado y enviado a revisión."
-);
-
-} catch (error) {
-  console.error(
-    "Error subiendo documento:",
-    error
-  );
-
-  /*
-    Si el archivo alcanzó a subirse a Storage
-    pero falló el registro, intentamos limpiar
-    únicamente la nueva versión fallida.
-  */
-  if (storagePathNuevo) {
-    try {
-      await supabase.storage
-        .from(DOCUMENTOS_BUCKET)
-        .remove([storagePathNuevo]);
-    } catch (cleanupError) {
-      console.error(
-        "No se pudo limpiar el archivo fallido:",
-        cleanupError
-      );
+      await documentoWebV2("CONFIRMAR", id, { archivo_id: permiso.archivo_id });
+      setArchivos((prev) => ({
+        ...prev, [campo]: documentoWebParaPantalla({
+          id: permiso.archivo_id, nombre: archivo.name, codigo: campo,
+        }, id),
+      }));
+      setMensajeInfo("Documento guardado.");
+    } catch (error) {
+      setArchivos((prev) => {
+        const actual = { ...prev };
+        if (anterior) actual[campo] = anterior;
+        else delete actual[campo];
+        return actual;
+      });
+      mostrarError(error?.message || "No se pudo guardar el documento.");
     }
   }
-
-  setArchivos((prev) => {
-    const copia = { ...prev };
-
-    if (documentoAnterior) {
-      copia[campo] =
-        documentoAnterior;
-    } else {
-      delete copia[campo];
-    }
-
-    return copia;
-  });
-
-  mostrarError(
-    error?.message ||
-      "No se pudo subir el documento. Intenta nuevamente."
-  );
-}
-}
-
 
   function mostrarError(texto) {
     setMensajeError(texto);
@@ -3818,27 +3386,18 @@ async function validarDatosSolicitante() {
       const fechaDeclaracion = new Date().toISOString();
       const tipoPep = datos.esPep === "no" ? "NO_PEP" : datos.tipoPep;
 
-      const { error } = await supabase
-        .from("Aplicaciones")
-        .update({
-          es_pep: datos.esPep === "si",
-          tipo_pep: tipoPep,
-          detalle_pep:
-            datos.esPep === "si" ? datos.detallePep.trim() : null,
-          declaracion_pep_aceptada: true,
-          declaracion_pep_fecha: fechaDeclaracion,
-          actualizado_en: fechaDeclaracion,
-        })
-        .eq("id", aplicacionId);
-
-      if (error) throw error;
-
-      setDatos((prev) => ({
-        ...prev,
+      const datosPep = {
+        ...datos,
         tipoPep,
-        detallePep: prev.esPep === "si" ? prev.detallePep : "",
+        detallePep: datos.esPep === "si" ? datos.detallePep.trim() : "",
+        declaracionPepAceptada: true,
         declaracionPepFecha: fechaDeclaracion,
-      }));
+        canalSolicitudV2: true,
+      };
+      await colaGuardadoRef.current;
+      const guardado = await guardarDatosWebV2(aplicacionId, "documentosIdentidad", datosPep);
+      if (guardado.estado !== "DRAFT") throw new Error("La solicitud ya fue enviada.");
+      setDatos(datosPep);
 
       ir("documentosIdentidad");
     } catch (error) {
@@ -4343,360 +3902,42 @@ setDatos({
 
 async function guardarSolicitudSupabase() {
   setMensajeError("");
+  if (!validarCamposConfigurados()) return;
+  if (Object.values(archivos).some((archivo) => archivo?.estado === "UPLOADING")) {
+    mostrarError("Espera a que terminen de cargar tus documentos.");
+    return;
+  }
   setGuardando(true);
-
   try {
-    const {
-      data: { session },
-      error: sessionError,
-    } = await supabase.auth.getSession();
-
-    if (sessionError) {
-      throw sessionError;
+    await colaGuardadoRef.current;
+    const id = await asegurarSolicitudId();
+    if (!id) throw new Error("No se encontró una solicitud para enviar.");
+    await guardarDatosWebV2(id, "revision", datos);
+    const { data, error } = await supabase.rpc("trisal_enviar_solicitud_web_v2", {
+      p_aplicacion_id: id,
+    });
+    if (error) throw error;
+    if (data?.error === "DOCUMENTS_REQUIRED") {
+      throw new Error("Faltan documentos por confirmar: " + data.documentos.join(", "));
+    }
+    if (!data?.ok || data.estado !== "SUBMITTED" || data.id !== id) {
+      throw new Error("No se confirmó el envío de tu solicitud.");
     }
 
-    if (!session?.user?.id) {
-      setGuardando(false);
-
-      mostrarError(
-        "Necesitas iniciar sesión para enviar tu solicitud."
-      );
-
-      ir("loginCliente");
-      return;
-    }
-
-    /* =====================================================
-       VALIDACIONES
-    ===================================================== */
-    if (!identidadMinimaCompleta(datos)) {
-      mostrarError("Completa los datos de identidad del solicitante antes de enviar.");
-      return;
-    }
-
-    if (
-      !esNumeroPositivo(
-        datos.montoSolicitado
-      ) ||
-      !esNumeroPositivo(
-        datos.plazoSolicitado
-      )
-    ) {
-      setGuardando(false);
-
-      mostrarError(
-        "Monto y plazo deben contener valores válidos."
-      );
-
-      return;
-    }
-
-    /*
-      IMPORTANTE:
-
-      Ya NO creamos una Aplicaciones aquí.
-
-      obtenerOCrearDraft() es el único lugar
-      autorizado para buscar/crear el DRAFT.
-    */
-
-const aplicacionId =
-  await obtenerOCrearDraft(
-    session.user.id
-  );
-
-if (!aplicacionId) {
-  throw new Error(
-    "No se pudo obtener la solicitud."
-  );
-}
-
-    const datosSeguros = {
-      ...datos,
-      password: "",
-    };
-
-    const ahora =
-      new Date().toISOString();
-
-    /* =====================================================
-       CONVERTIR DRAFT → SUBMITTED
-    ===================================================== */
-
-    const payloadFinal = {
-      tipo_persona:
-        datos.tipoPersona || null,
-
-      nombre:
-        obtenerNombreSolicitud() ||
-        null,
-
-      correo:
-        datos.correo ||
-        session.user.email ||
-        null,
-
-      celular:
-        datos.celular || null,
-
-      monto:
-        numeroObligatorio(
-          datos.montoSolicitado
-        ),
-
-      plazo:
-        numeroObligatorio(
-          datos.plazoSolicitado
-        ),
-
-      destino:
-        datos.destino || null,
-
-      ingreso:
-        datos.tipoPersona ===
-        "fisica"
-          ? numeroONull(
-              datos.ingreso
-            )
-          : numeroONull(
-              datos.ventasMensuales
-            ),
-
-      /*
-        El cliente ya NO determina
-        si el crédito lleva garantía.
-
-        Esa decisión pertenece
-        al análisis crediticio.
-      */
-      tipo_credito:
-        null,
-
-      tipo_garantia:
-        null,
-
-      es_pep:
-        datos.esPep === "si"
-          ? true
-          : datos.esPep === "no"
-          ? false
-          : null,
-
-      tipo_pep:
-        datos.esPep === "no"
-          ? "NO_PEP"
-          : datos.tipoPep || null,
-
-      detalle_pep:
-        datos.esPep === "si"
-          ? datos.detallePep || null
-          : null,
-
-      declaracion_pep_aceptada:
-        Boolean(
-          datos.declaracionPepAceptada
-        ),
-
-      declaracion_pep_fecha:
-        datos.declaracionPepFecha ||
-        null,
-
-      estado:
-        "SUBMITTED",
-
-      pantalla_actual:
-        "enRevision",
-
-      datos_borrador: {
-        datos:
-          datosSeguros,
-
-        consentimientos,
-
-        pasoMaximo:
-          Math.max(
-            pasoMaximo,
-            3
-          ),
-
-        ultimaPantallaPorPaso: {
-          ...ultimaPantallaPorPaso,
-          3: "enRevision",
-        },
-      },
-
-      actualizado_en:
-        ahora,
-    };
-
-    /* =====================================================
-       ACTUALIZAR LA MISMA SOLICITUD
-    ===================================================== */
-
-    const {
-      data: solicitudEnviada,
-      error: updateError,
-    } = await supabase
-      .from("Aplicaciones")
-      .update(
-        payloadFinal
-      )
-      .eq(
-        "id",
-        aplicacionId
-      )
-      .eq(
-        "user_id",
-        session.user.id
-      )
-      /*
-        Esta protección evita que accidentalmente
-        volvamos a "enviar" una solicitud que ya
-        dejó de ser DRAFT.
-      */
-      .eq(
-        "estado",
-        "DRAFT"
-      )
-      .select(
-        `
-        id,
-        folio,
-        estado,
-        pantalla_actual,
-        actualizado_en
-        `
-      )
-      .maybeSingle();
-
-    if (updateError) {
-      throw updateError;
-    }
-
-    /*
-      Si no actualizó ninguna fila,
-      la solicitud probablemente ya fue
-      enviada por otra ejecución/click.
-    */
-    if (!solicitudEnviada) {
-      const {
-        data: existente,
-        error: existenteError,
-      } = await supabase
-        .from("Aplicaciones")
-        .select(
-          `
-          id,
-          folio,
-          estado,
-          pantalla_actual
-          `
-        )
-        .eq(
-          "id",
-          aplicacionId
-        )
-        .eq(
-          "user_id",
-          session.user.id
-        )
-        .maybeSingle();
-
-      if (existenteError) {
-        throw existenteError;
-      }
-
-      if (
-        existente &&
-        existente.estado !== "DRAFT"
-      ) {
-        setSolicitudId(
-          existente.id
-        );
-
-        if (existente.folio) {
-          setFolio(
-            existente.folio
-          );
-        }
-
-        setEstadoSolicitud(
-          existente.estado
-        );
-
-        /*
-          Recuperamos desde BD para que
-          ella decida la pantalla correcta.
-        */
-        await recuperarSolicitud(
-          session.user.id
-        );
-
-        setGuardando(false);
-        return;
-      }
-
-      throw new Error(
-        "No pudimos confirmar el envío de la solicitud."
-      );
-    }
-
-    /* =====================================================
-       ACTUALIZAR REACT
-    ===================================================== */
-
-    setSolicitudId(
-      solicitudEnviada.id
-    );
-
-    if (
-      solicitudEnviada.folio
-    ) {
-      setFolio(
-        solicitudEnviada.folio
-      );
-    }
-
-    setEstadoSolicitud(
-      "SUBMITTED"
-    );
-
-    setPasoMaximo(
-      (prev) =>
-        Math.max(
-          prev,
-          3
-        )
-    );
-
-    setUltimaPantallaPorPaso(
-      (prev) => ({
-        ...prev,
-        3: "enRevision",
-      })
-    );
-
-    localStorage.removeItem(
-      "trisal_solicitud_borrador"
-    );
-
-    setGuardando(false);
-
+    setSolicitudId(data.id);
+    setFolio(data.folio || "");
+    setEstadoSolicitud(data.estado);
+    setPasoMaximo((prev) => Math.max(prev, 3));
+    setUltimaPantallaPorPaso((prev) => ({ ...prev, 3: "enRevision" }));
+    localStorage.removeItem("trisal_solicitud_borrador");
     ir("enRevision");
   } catch (error) {
-    console.error(
-      "Error enviando solicitud:",
-      error
-    );
-
+    mostrarError(error?.message || "Ocurrió un error al enviar tu solicitud.");
+  } finally {
     setGuardando(false);
-
-    mostrarError(
-      error?.message ||
-        "Ocurrió un error al enviar la solicitud."
-    );
   }
 }
+
 
   /* =========================================================
      OFERTA DEMO
@@ -4931,6 +4172,7 @@ async function abrirDocumento(tipo) {
             datos={datos}
             actualizar={actualizar}
             continuar={validarSimulacion}
+            folioBloqueado={Boolean(solicitudId)}
             productosWeb={productosWeb}
             estadoCatalogo={estadoCatalogo}
             recargarCatalogo={() => setIntentoCatalogo((intento) => intento + 1)}
@@ -5890,6 +5132,7 @@ function Simulacion({
   estadoCatalogo,
   recargarCatalogo,
   seleccionarProducto,
+  folioBloqueado,
 }) {
   const producto = productosWeb.find(({ version_id }) => version_id === datos.productoVersionId);
   const formatoMonto = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" });
@@ -5920,6 +5163,7 @@ function Simulacion({
             <span>Producto de crédito *</span>
             <select
               required
+              disabled={folioBloqueado}
               value={producto?.version_id || ""}
               onChange={(evento) => seleccionarProducto(evento.target.value)}
             >
@@ -5936,9 +5180,10 @@ function Simulacion({
           <>
             <Campo
               campo="montoSolicitado"
+              disabled={folioBloqueado}
               label="Monto solicitado *"
               value={formatearMontoInput(datos.montoSolicitado)}
-              onChange={(valor) => actualizar("montoSolicitado", limpiarMontoInput(valor))}
+              onChange={(valor) => { if (!folioBloqueado) actualizar("montoSolicitado", limpiarMontoInput(valor)); }}
             />
             <p>{formatoMonto.format(producto.monto_minimo)} a {formatoMonto.format(producto.monto_maximo)} MXN</p>
             <label className="field">
@@ -5946,6 +5191,7 @@ function Simulacion({
               <input
                 type="number"
                 required
+                disabled={folioBloqueado}
                 min={producto.plazo_minimo}
                 max={producto.plazo_maximo}
                 step="1"
@@ -10121,7 +9367,7 @@ function Upload({
       : "";
 
   const puedeVer =
-    Boolean(archivo?.storagePath) &&
+    Boolean(archivo?.storagePath || archivo?.webV2) &&
     estado !== "REJECTED" &&
     estado !== "UPLOADING";
 
@@ -10129,11 +9375,16 @@ function Upload({
   const yaTieneDocumento = estado === "PENDING" || estado === "APPROVED";
 
   async function verDocumento() {
-    if (!archivo?.storagePath || abriendo) return;
+    if ((!archivo?.storagePath && !archivo?.webV2) || abriendo) return;
 
     try {
       setAbriendo(true);
 
+      if (archivo.webV2) {
+        const documento = await documentoWebV2("ABRIR", archivo.aplicacionId, { archivo_id: archivo.id });
+        window.open(documento.url, "_blank", "noopener,noreferrer");
+        return;
+      }
       const { data, error } = await supabase.storage
         .from(DOCUMENTOS_BUCKET)
         .createSignedUrl(archivo.storagePath, 300);
