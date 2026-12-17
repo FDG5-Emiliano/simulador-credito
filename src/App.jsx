@@ -2090,6 +2090,8 @@ async function abrirCredito(credito) {
   estado,
   pantalla_actual,
   datos_borrador,
+  monto,
+  plazo,
   tipo_credito,
   tipo_garantia,
   requiere_garantia,
@@ -2176,6 +2178,10 @@ const documentosRechazados =
         setDatos((prev) => ({
           ...prev,
           ...borrador.datos,
+          ...(borrador.datos.canalSolicitudV2 === true ? {
+            montoSolicitado: String(data.monto ?? borrador.datos.montoSolicitado ?? ""),
+            plazoSolicitado: String(data.plazo ?? borrador.datos.plazoSolicitado ?? ""),
+          } : {}),
           password: "",
         }));
       }
@@ -7134,26 +7140,18 @@ function Solicitud({
 
       <div className="card">
         <div className="grid2">
-<Campo campo="montoSolicitado"
-  label="Monto solicitado *"
-  value={formatearMontoInput(
-    datos.montoSolicitado
-  )}
-  onChange={(v) =>
-    actualizar(
-      "montoSolicitado",
-      limpiarMontoInput(v)
-    )
-  }
-/>
+          <Campo
+            campo="montoSolicitado"
+            label="Monto solicitado *"
+            value={formatearMontoInput(datos.montoSolicitado)}
+            readOnly
+          />
 
-          <Select campo="plazoSolicitado"
-            label="Plazo solicitado *"
+          <Campo
+            campo="plazoSolicitado"
+            label="Plazo solicitado (meses) *"
             value={datos.plazoSolicitado}
-            onChange={(v) =>
-              actualizar("plazoSolicitado", v)
-            }
-            opciones={["3", "6", "9", "12"]}
+            readOnly
           />
 
           <Select campo="destino"
@@ -9299,6 +9297,7 @@ function Campo({
   onChange,
   type = "text",
   placeholder = "",
+  readOnly = false,
 }) {
   const { reglas } = useContext(RequisitosPortalContext);
   const modo = reglaPortal(reglas, campo, label.trim().endsWith('*'));
@@ -9329,7 +9328,8 @@ function Campo({
               : type
           }
           value={value}
-          required={modo === 'OBLIGATORIO'}
+          required={!readOnly && modo === 'OBLIGATORIO'}
+          readOnly={readOnly}
           placeholder={placeholder}
           autoComplete={
             esPassword
