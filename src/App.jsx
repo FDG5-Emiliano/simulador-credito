@@ -1127,14 +1127,29 @@ if (solicitudViva?.id) {
   if (!identidadMinimaCompleta(datos)) return null;
   if (!datos.productoVersionId) throw new Error("Selecciona un producto antes de crear tu solicitud.");
 
-  const { data: creada, error } = await supabase.rpc("trisal_iniciar_borrador_web_v2", {
+  const datosCliente = datos.tipoPersona === "moral"
+    ? { razonSocial: datos.razonSocial }
+    : {
+        nombre: datos.nombre,
+        apellidoPaterno: datos.apellidoPaterno,
+        apellidoMaterno: datos.apellidoMaterno,
+      };
+
+  const { data: creada, error } = await supabase.rpc("trisal_iniciar_alta_web_v2", {
     p_version: datos.productoVersionId,
     p_monto: numeroObligatorio(datos.montoSolicitado),
     p_plazo: numeroObligatorio(datos.plazoSolicitado),
     p_tipo: datos.tipoPersona,
     p_destino: datos.destino || null,
     p_reintento: crypto.randomUUID(),
+    p_datos_cliente: datosCliente,
   });
+  if (error?.message === "CUSTOMER_EMAIL_CONFIRMATION_REQUIRED") {
+    throw new Error("Confirma tu correo electrónico antes de continuar con la solicitud.");
+  }
+  if (error?.message === "INVALID_CUSTOMER_DATA") {
+    throw new Error("Revisa el nombre o la razón social capturados antes de continuar.");
+  }
   if (error?.message === "CUSTOMER_IDENTITY_REQUIRED") {
     throw new Error("Tu cuenta aún debe vincularse a un registro de cliente de TRISAL. Comunícate con Operaciones.");
   }
